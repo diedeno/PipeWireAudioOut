@@ -13,6 +13,8 @@ the JACK code of
 
 ## Use
 
+**Set MuseScore's audio driver to PipeWire (Preferences > Audio & MIDI). With the ALSA driver, MuseScore may keep running in the background after you close it.**
+
 1. Open the Mixer (F10) and choose **GraffesMusic > PipeWireAudioOut** in an **Audio FX**
    slot of an instrument, an aux channel or the master.
 2. Give it a **port name**, for example `Violin I`. Without a name it becomes
