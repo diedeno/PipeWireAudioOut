@@ -47,7 +47,7 @@ each other. Ports and connections survive stop/play and renaming.
   from a fraction of a second at the start.
 - Place it last in the effect chain to include the other effects.
 - There is a delay of roughly 30 to 60 ms, needed because MuseScore delivers
-  audio in blocks of 1024 samples. The window shows the current buffer. If
+  audio in blocks. The window shows the current buffer. If
   JACK runs dry during playback, the buffer grows by itself and the dropout
   counter goes up.
 - Different sample rates in MuseScore and JACK are converted. At equal rates
