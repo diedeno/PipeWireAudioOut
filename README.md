@@ -46,7 +46,7 @@ each other. Ports and connections survive stop/play and renaming.
   that it is exporting. During a fast export nothing is sent to JACK, apart
   from a fraction of a second at the start.
 - Place it last in the effect chain to include the other effects.
-- There is a delay of roughly 30 to 60 ms, needed because MuseScore delivers
+- There is a small delay, needed because MuseScore delivers
   audio in blocks. The window shows the current buffer. If
   JACK runs dry during playback, the buffer grows by itself and the dropout
   counter goes up.
