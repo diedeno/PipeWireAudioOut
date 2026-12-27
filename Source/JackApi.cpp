@@ -36,6 +36,10 @@ bool JackApi::load(const char* path)
     LOAD(port_get_connections);
     LOAD(connect);
     LOAD(free);
+    LOAD(transport_start);
+    LOAD(transport_stop);
+    LOAD(transport_locate);
+    LOAD(transport_query);
     LOAD(port_get_buffer);
 
     #undef LOAD

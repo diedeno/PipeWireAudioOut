@@ -28,6 +28,7 @@ private:
     juce::Label levelLabel { {}, "Send level" };
     juce::Slider levelSlider;
     juce::ToggleButton muteToggle { "Mute in MuseScore (send to JACK only)" };
+    juce::ToggleButton transportToggle;
     juce::Label statusLabel;
     juce::Label detailLabel;
 

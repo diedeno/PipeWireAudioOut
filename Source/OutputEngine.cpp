@@ -23,6 +23,7 @@ namespace
     constexpr uint64_t kTaps = ResampleKernel::kTaps;
     constexpr uint64_t kHalf = ResampleKernel::kHalf;
     constexpr uint32_t kMaxExtra = 8192;
+    constexpr uint64_t kMaxHold = 40960;
 
     // ':' separates client and port in JACK. Truncate on a UTF-8 boundary.
     std::string sanitise(std::string name)
@@ -114,6 +115,38 @@ void OutputEngine::Channel::requestPorts(double sampleRate)
     }
 }
 
+bool OutputEngine::Channel::claimTransport()
+{
+    const Channel* expected = nullptr;
+    return engine.transportOwner.compare_exchange_strong(expected, this)
+        || expected == this;
+}
+
+void OutputEngine::Channel::releaseTransport()
+{
+    const Channel* expected = this;
+    engine.transportOwner.compare_exchange_strong(expected, nullptr);
+}
+
+bool OutputEngine::Channel::controlsTransport() const
+{
+    return engine.transportOwner.load() == this;
+}
+
+std::string OutputEngine::Channel::transportController() const
+{
+    std::lock_guard<std::mutex> lock(engine.mutex);
+
+    // Compared, not followed: only channels in the list are alive.
+    for (const auto* c : engine.channels)
+    {
+        if (c == engine.transportOwner.load())
+            return c->portName.empty() ? "another channel" : c->portName;
+    }
+
+    return {};
+}
+
 void OutputEngine::Channel::write(const float* left, const float* right,
                                   uint32_t frames, double sampleRate,
                                   int64_t position, bool playing,
@@ -196,8 +229,29 @@ bool OutputEngine::beginPass(uint64_t& lastPass, uint32_t frames,
 
         const bool flood = detectFlood(frames, sampleRate, now);
 
+        // Now it is certain that nobody played in the previous pass.
+        if (pass.valid && !pass.playing)
+        {
+            if (pass.playingBefore)
+                pushEvent(TransportEvent::stop, pass.start, pass.position);
+            else if (pass.position != lastCue)
+                pushEvent(TransportEvent::cue, pass.start, pass.position);
+
+            lastCue = pass.position;
+        }
+
+        const int64_t expected = pass.position + frames;
+        const int64_t tolerance = std::max<int64_t>(
+            2 * static_cast<int64_t>(frames),
+            static_cast<int64_t>(sampleRate * 0.05));
+
+        pass.jumped = std::llabs(position - expected) > tolerance;
+
+        // After a gap, or if the last pass was not recorded, this counts as
+        // a new start.
+        pass.playingBefore = pass.playing && pass.valid && age < 0.15;
+
         pass.id += 1;
-        pass.playingBefore = pass.playing;
         pass.frames = frames;
         pass.position = position;
         pass.playing = false;
@@ -257,8 +311,16 @@ bool OutputEngine::beginPass(uint64_t& lastPass, uint32_t frames,
     {
         // Playback starts: drop what is left of the previous sound, so the
         // delay is the same after every start.
+        // MuseScore advances its clock before it calls the effects, so the
+        // position it reports is that of the end of the block.
+        const int64_t scoreStart = std::max<int64_t>(0, position - frames);
+
+        if (pass.valid && pass.playingBefore && pass.jumped)
+            pushEvent(TransportEvent::jump, pass.start, scoreStart);
+
         if (!pass.playingBefore && pass.valid)
         {
+            pushEvent(TransportEvent::start, pass.start, scoreStart);
             blockHint.store(frames, std::memory_order_relaxed);
             restartAt.store(pass.start, std::memory_order_release);
         }
@@ -270,6 +332,157 @@ bool OutputEngine::beginPass(uint64_t& lastPass, uint32_t frames,
     start = pass.start;
 
     return pass.valid;
+}
+
+void OutputEngine::pushEvent(TransportEvent::Type type, uint64_t frame,
+                             int64_t position)
+{
+    // Always recorded, also while the transport is off, so that switching it
+    // on during playback finds the right position.
+    const uint32_t at = eventHead.load(std::memory_order_relaxed);
+
+    if (at - eventTail.load(std::memory_order_acquire) >= kEvents)
+        return;
+
+    auto& e = events[at % kEvents];
+    e.type = type;
+    e.frame = frame;
+    e.position = position;
+    eventHead.store(at + 1, std::memory_order_release);
+}
+
+// --------------------------------------------------
+// JACK transport (JACK thread)
+// --------------------------------------------------
+
+void OutputEngine::locate(double scoreFrame, const ResampleKernel& k)
+{
+    holdFrame = static_cast<jack_nframes_t>(
+        std::max(0.0, std::round(scoreFrame / k.ratio)));
+
+    api.transport_locate(client, holdFrame);
+}
+
+// Act on everything that belongs to audio already played (up to readPos).
+// A locate asked for now takes effect in the next period.
+void OutputEngine::handleEvents(const ResampleKernel& k)
+{
+    const bool on = transportOwner.load(std::memory_order_relaxed) != nullptr;
+
+    for (;;)
+    {
+        const uint32_t at = eventTail.load(std::memory_order_relaxed);
+
+        if (at == eventHead.load(std::memory_order_acquire)
+            || events[at % kEvents].frame > readPos)
+            return;
+
+        const TransportEvent e = events[at % kEvents];
+        eventTail.store(at + 1, std::memory_order_release);
+
+        anchorFrame = e.frame;
+        anchorPosition = e.position;
+
+        switch (e.type)
+        {
+            case TransportEvent::start:
+                scorePlaying = true;
+                startPending = on && e.frame == readPos
+                    && !streaming.load(std::memory_order_relaxed);
+                holding = false;
+                break;
+
+            case TransportEvent::jump:
+                if (on && transportRolling)
+                    locate(static_cast<double>(e.position)
+                               + static_cast<double>(readPos - e.frame)
+                               + readFrac, k);
+                break;
+
+            case TransportEvent::stop:
+                scorePlaying = false;
+
+                if (transportRolling)
+                    api.transport_stop(client);
+
+                transportRolling = false;
+                break;
+
+            case TransportEvent::cue:
+                // Follow the cursor, but leave a DAW that plays by itself.
+                if (on && !transportRolling
+                    && api.transport_query(client, nullptr)
+                           == JackTransportStopped)
+                    locate(static_cast<double>(e.position), k);
+                break;
+        }
+    }
+}
+
+// Switched on or off while the score plays.
+void OutputEngine::followSwitch(uint32_t frames, const ResampleKernel& k)
+{
+    const bool on = transportOwner.load(std::memory_order_relaxed) != nullptr;
+
+    if (on == transportWasOn)
+        return;
+
+    transportWasOn = on;
+
+    if (on && scorePlaying && streaming.load(std::memory_order_relaxed))
+    {
+        locate(static_cast<double>(anchorPosition)
+                   + static_cast<double>(readPos - anchorFrame)
+                   + frames * k.ratio, k);
+        api.transport_start(client);
+        transportRolling = true;
+    }
+    else if (!on)
+    {
+        if (transportRolling)
+            api.transport_stop(client);
+
+        transportRolling = false;
+        startPending = false;
+        holding = false;
+    }
+}
+
+// At the start of playback: start the transport first and keep the audio in
+// the buffer until it rolls, so that both begin on the same frame however
+// long the DAW needs to locate. Gives up after a second.
+bool OutputEngine::holdForTransport(uint32_t frames, uint64_t fill,
+                                    const ResampleKernel& k)
+{
+    if (!startPending)
+        return false;
+
+    if (!holding)
+    {
+        locate(static_cast<double>(anchorPosition), k);
+        api.transport_start(client);
+        transportRolling = true;
+        holding = true;
+        holdWaited = 0;
+        return true;
+    }
+
+    jack_position_t now{};
+    const auto state = api.transport_query(client, &now);
+
+    const bool arrived =
+        state == JackTransportRolling
+        && now.frame >= holdFrame
+        && now.frame - holdFrame < static_cast<jack_nframes_t>(k.jackRate / 2);
+
+    holdWaited += frames;
+
+    if (!arrived && holdWaited < k.jackRate && fill < kMaxHold)
+        return true;
+
+    startPending = false;
+    holding = false;
+    return false;
 }
 
 // --------------------------------------------------
@@ -345,6 +558,9 @@ uint32_t OutputEngine::render(uint32_t frames)
     if (restart > readPos)
         stopStream(restart);
 
+    handleEvents(*k);
+    followSwitch(frames, *k);
+
     const uint64_t available = head.load(std::memory_order_acquire);
     std::atomic_thread_fence(std::memory_order_acquire);
 
@@ -365,8 +581,24 @@ uint32_t OutputEngine::render(uint32_t frames)
         if (fill == 0)
         {
             waited = 0;
+
+            // MuseScore calls no effects at all once it is silent, so a stop
+            // may only show as nothing arriving any more.
+            dryFrames = std::min(dryFrames + frames, 1u << 30);
+
+            if (dryFrames > 0.15 * k->jackRate)
+            {
+                if (transportRolling)
+                    api.transport_stop(client);
+
+                transportRolling = false;
+                scorePlaying = false;
+            }
+
             return 0;
         }
+
+        dryFrames = 0;
 
         // A sound shorter than the buffer still has to come out.
         if (fill < target && waited < 2 * target)
@@ -375,14 +607,18 @@ uint32_t OutputEngine::render(uint32_t frames)
             return 0;
         }
 
+        if (holdForTransport(frames, fill, *k))
+            return 0;
+
         waited = 0;
+        heldFill = fill > target ? fill - target : 0;
         fillSum = 0.0;
         fillFrames = 0;
         fillReference = -1.0;
         settled = false;
         streaming.store(true, std::memory_order_relaxed);
     }
-    else if (fill > target + 4 * hint)
+    else if (fill > target + heldFill + 4 * hint)
     {
         // JACK was stalled: do not keep the extra delay.
         readPos = available - target;
@@ -502,6 +738,8 @@ uint32_t OutputEngine::render(uint32_t frames)
         freeUpTo(readPos - kFreeLag);
     }
 
+    handleEvents(*k);
+
     return count;
 }
 
@@ -511,6 +749,10 @@ void OutputEngine::stopStream(uint64_t position)
     readFrac = 0.0;
     trim = 0.0;
     waited = 0;
+    heldFill = 0;
+    dryFrames = 0;
+    startPending = false;
+    holding = false;
     streaming.store(false, std::memory_order_relaxed);
     freeUpTo(position - kFreeLag);
 }
@@ -674,6 +916,8 @@ void OutputEngine::waitForCallback() const
 
 void OutputEngine::removeChannel(Channel* c)
 {
+    c->releaseTransport();
+
     std::lock_guard<std::mutex> lock(mutex);
 
     for (auto& slot : slots)
@@ -789,10 +1033,21 @@ bool OutputEngine::openWithLoadedApi()
 
 void OutputEngine::closeClient()
 {
-    running.store(false, std::memory_order_release);
+    const bool alive = running.exchange(false, std::memory_order_acq_rel);
 
     if (client != nullptr)
     {
+        // The score was closed while playing: do not leave the DAW running.
+        // The callback stops the transport, as no channel holds it any more.
+        // PipeWire forgets the request if the client leaves right away.
+        if (alive && transportRolling.load())
+        {
+            for (int i = 0; i < 20 && transportRolling.load(); ++i)
+                std::this_thread::sleep_for(10ms);
+
+            std::this_thread::sleep_for(100ms);
+        }
+
         // Waits for a running callback; after this nothing uses the ports.
         api.deactivate(client);
         api.client_close(client);
@@ -812,6 +1067,9 @@ void OutputEngine::closeClient()
     // Makes the next callback start from a clean state.
     activeKernel = nullptr;
     streaming.store(false);
+    transportRolling = false;
+    transportWasOn = false;
+    scorePlaying = false;
 
     if ((callbackSeq.load() & 1u) != 0)
         callbackSeq.fetch_add(1);

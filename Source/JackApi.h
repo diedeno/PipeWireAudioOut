@@ -1,6 +1,7 @@
 #pragma once
 
 #include <jack/jack.h>
+#include <jack/transport.h>
 
 #include <string>
 #include <vector>
@@ -29,6 +30,10 @@ struct JackApi
     decltype(&jack_port_get_connections) port_get_connections = nullptr;
     decltype(&jack_connect) connect = nullptr;
     decltype(&jack_free) free = nullptr;
+    decltype(&jack_transport_start) transport_start = nullptr;
+    decltype(&jack_transport_stop) transport_stop = nullptr;
+    decltype(&jack_transport_locate) transport_locate = nullptr;
+    decltype(&jack_transport_query) transport_query = nullptr;
     decltype(&jack_port_get_buffer) port_get_buffer = nullptr;
 
     bool load(const char* path);

@@ -23,16 +23,22 @@ PipeWireAudioOutEditor::PipeWireAudioOutEditor(PipeWireAudioOutProcessor& p)
     levelSlider.setTextValueSuffix(" dB");
     levelSlider.setDoubleClickReturnValue(true, 0.0);
 
+    transportToggle.onClick = [this]
+    {
+        processor.setControlsTransport(transportToggle.getToggleState());
+        refreshStatus();
+    };
+
     statusLabel.setJustificationType(juce::Justification::centred);
     detailLabel.setJustificationType(juce::Justification::centred);
     detailLabel.setColour(juce::Label::textColourId, juce::Colour(0xffa8b0ba));
 
     for (auto* c : std::initializer_list<juce::Component*> {
              &titleLabel, &nameLabel, &nameEditor, &levelLabel, &levelSlider,
-             &muteToggle, &statusLabel, &detailLabel })
+             &muteToggle, &transportToggle, &statusLabel, &detailLabel })
         addAndMakeVisible(c);
 
-    setSize(460, 290);
+    setSize(460, 322);
     refreshStatus();
     startTimerHz(20);
 }
@@ -97,6 +103,8 @@ void PipeWireAudioOutEditor::resized()
     area.removeFromTop(12);
 
     muteToggle.setBounds(area.removeFromTop(28));
+    area.removeFromTop(4);
+    transportToggle.setBounds(area.removeFromTop(28));
     area.removeFromTop(12);
 
     statusLabel.setBounds(area.removeFromTop(26));
@@ -124,6 +132,17 @@ void PipeWireAudioOutEditor::refreshStatus()
     if (!nameEditor.hasKeyboardFocus(true)
         && nameEditor.getText().trim() != processor.getWantedName())
         nameEditor.setText(processor.getWantedName(), juce::dontSendNotification);
+
+    // Only one channel can hold it; the others show which one does.
+    const bool mine = processor.controlsTransport();
+    const auto controller = processor.getTransportController();
+
+    transportToggle.setToggleState(mine, juce::dontSendNotification);
+    transportToggle.setEnabled(mine || controller.isEmpty());
+    transportToggle.setButtonText(
+        mine || controller.isEmpty()
+            ? juce::String("Control JACK transport")
+            : "JACK transport is controlled by " + controller);
 
     nameEditor.setTextToShowWhenEmpty(
         name.isNotEmpty() ? name : juce::String("Automatic"),

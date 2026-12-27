@@ -130,6 +130,23 @@ juce::String PipeWireAudioOutProcessor::getActualName() const
     return juce::String::fromUTF8(channel->getPortName().c_str());
 }
 
+void PipeWireAudioOutProcessor::setControlsTransport(bool shouldControl)
+{
+    if (shouldControl)
+        channel->claimTransport();
+    else
+        channel->releaseTransport();
+
+    updateHostDisplay(
+        juce::AudioProcessor::ChangeDetails()
+            .withNonParameterStateChanged(true));
+}
+
+juce::String PipeWireAudioOutProcessor::getTransportController() const
+{
+    return juce::String::fromUTF8(channel->transportController().c_str());
+}
+
 OutputEngine::Status PipeWireAudioOutProcessor::getStatus() const
 {
     return OutputEngine::status(*channel);
@@ -152,6 +169,7 @@ void PipeWireAudioOutProcessor::getStateInformation(
     xml.setAttribute("name", getWantedName());
     xml.setAttribute("sendLevel", static_cast<double>(sendLevel.get()));
     xml.setAttribute("muteHost", muteHost.get() ? 1 : 0);
+    xml.setAttribute("transport", controlsTransport() ? 1 : 0);
 
     copyXmlToBinary(xml, destination);
 }
@@ -175,6 +193,12 @@ void PipeWireAudioOutProcessor::setStateInformation(
 
     sendLevel = static_cast<float>(xml->getDoubleAttribute("sendLevel", 0.0));
     muteHost = xml->getBoolAttribute("muteHost", false);
+
+    // Off by default, and off in scores saved before this existed.
+    if (xml->getBoolAttribute("transport", false))
+        channel->claimTransport();
+    else
+        channel->releaseTransport();
 }
 
 juce::AudioProcessorEditor* PipeWireAudioOutProcessor::createEditor()

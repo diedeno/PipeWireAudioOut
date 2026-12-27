@@ -48,6 +48,11 @@ public:
 
     OutputEngine::Status getStatus() const;
 
+    // One channel controls the JACK transport for all of MuseScore.
+    void setControlsTransport(bool shouldControl);
+    bool controlsTransport() const { return channel->controlsTransport(); }
+    juce::String getTransportController() const;   // empty = nobody
+
     // Peak since the last call, as sent to JACK.
     float takePeak(int side);
 

@@ -30,7 +30,7 @@
 //
 // Threads:
 //  * host audio threads: beginPass(), Channel::write(). No JACK calls.
-//  * JACK thread: process().
+//  * JACK thread: process(), including all transport calls while playing.
 //  * worker thread: everything else that touches the JACK API.
 class OutputEngine
 {
@@ -63,6 +63,13 @@ public:
         void setName(const std::string& name);   // empty = automatic
         std::string getPortName() const;         // empty = no ports yet
         void requestPorts(double sampleRate);
+
+        // JACK transport follows MuseScore while one channel in the process
+        // has this switched on. Claiming fails while another one holds it.
+        bool claimTransport();
+        void releaseTransport();
+        bool controlsTransport() const;
+        std::string transportController() const; // its port name, or empty
 
     private:
         friend class OutputEngine;
@@ -104,8 +111,18 @@ private:
         int64_t position = 0;
         bool playing = false;        // any instance in this pass
         bool playingBefore = false;  // any instance in the pass before
+        bool jumped = false;         // position is not where it should be
         bool valid = false;
         Clock::time_point time;
+    };
+
+    // What the JACK transport has to do once the audio at `frame` on the
+    // timeline is played. `position` is the score position there, in frames.
+    struct TransportEvent
+    {
+        enum Type { start, stop, jump, cue } type = start;
+        uint64_t frame = 0;
+        int64_t position = 0;
     };
 
     OutputEngine();
@@ -117,6 +134,8 @@ private:
 
     std::atomic_flag passLock = ATOMIC_FLAG_INIT;
     Pass pass;                       // guarded by passLock
+    void pushEvent(TransportEvent::Type type, uint64_t frame, int64_t position);
+    int64_t lastCue = -1;            // guarded by passLock
     double floodLevel = 0.0;         // guarded by passLock
     bool flooding = false;           // guarded by passLock
 
@@ -135,6 +154,12 @@ private:
     std::atomic<uint32_t> dropouts{0};
     std::atomic<uint32_t> latencyFrames{0};
 
+    std::atomic<const Channel*> transportOwner{nullptr};
+    static constexpr uint32_t kEvents = 64;
+    std::array<TransportEvent, kEvents> events{};
+    std::atomic<uint32_t> eventHead{0};
+    std::atomic<uint32_t> eventTail{0};
+
     std::array<std::atomic<Channel*>, kMaxChannels> slots{};
     std::atomic<uint32_t> callbackSeq{0};    // odd while in process()
 
@@ -147,11 +172,28 @@ private:
     void freeUpTo(uint64_t position);
     void updateDrift(uint64_t fill, uint32_t frames, const ResampleKernel& k);
 
+    void handleEvents(const ResampleKernel& k);
+    void followSwitch(uint32_t frames, const ResampleKernel& k);
+    bool holdForTransport(uint32_t frames, uint64_t fill,
+                          const ResampleKernel& k);
+    void locate(double scoreFrame, const ResampleKernel& k);
+
     const ResampleKernel* activeKernel = nullptr;
     uint64_t readPos = 0;
     double readFrac = 0.0;
     double trim = 0.0;
     uint32_t waited = 0;
+    uint64_t heldFill = 0;           // extra buffer from waiting for the DAW
+    bool transportWasOn = false;
+    std::atomic<bool> transportRolling{false};   // started by us
+    bool startPending = false;       // stream not begun, transport comes first
+    bool holding = false;            // start requested, waiting for it
+    jack_nframes_t holdFrame = 0;
+    uint32_t holdWaited = 0;
+    uint32_t dryFrames = 0;
+    bool scorePlaying = false;
+    uint64_t anchorFrame = 0;        // timeline frame ...
+    int64_t anchorPosition = 0;      // ... and its position in the score
     double fillSum = 0.0;
     uint64_t fillFrames = 0;
     double fillReference = -1.0;
