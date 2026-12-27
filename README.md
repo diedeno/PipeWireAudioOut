@@ -33,6 +33,27 @@ each other. Ports and connections survive stop/play and renaming.
 | Send level | Level sent to JACK only, -60 to +12 dB. |
 | Mute in MuseScore | MuseScore itself stays silent; JACK still gets the sound. |
 
+### Starting the DAW together with MuseScore (JACK transport)
+
+1. Tick **Control JACK transport** in one channel; it does not matter which.
+   It works for all of MuseScore, and is off by default. The other channels
+   show which one has it.
+2. Set your DAW to follow JACK transport (in Ardour: choose JACK as the
+   timecode/sync source).
+3. Press play in MuseScore.
+
+The sound is held back until the DAW is really rolling (one second at most),
+so the audio lands on the same frame on the DAW's timeline as in the score.
+
+- It works one way: MuseScore leads, the DAW follows.
+- After a jump *during* playback (loop, clicking elsewhere) the DAW follows,
+  but is late by the time it needs to locate. Stop and play again for exact
+  alignment.
+- Do not also tick it in
+  [MuseScoreJACKBridge](https://github.com/diedeno/MuseScoreJACKBridge): only
+  one plugin should control the transport.
+- Switch it off before exporting audio, or the DAW may start briefly.
+
 ## Good to know
 
 - **The mixer fader and pan do not affect the JACK output.** MuseScore runs
