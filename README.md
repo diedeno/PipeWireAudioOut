@@ -42,7 +42,7 @@ each other. Ports and connections survive stop/play and renaming.
    timecode/sync source).
 3. Press play in MuseScore.
 
-The sound is held back until the DAW is really rolling (one second at most),
+The sound is held back until the DAW is really rolling,
 so the audio lands on the same frame on the DAW's timeline as in the score.
 
 - It works one way: MuseScore leads, the DAW follows.
