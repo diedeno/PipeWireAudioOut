@@ -66,6 +66,9 @@ so the audio lands on the same frame on the DAW's timeline as in the score.
   exported file is silent on those channels. MuseScore does not tell effects
   that it is exporting. During a fast export nothing is sent to JACK, apart
   from a fraction of a second at the start.
+- Set MuseScore's audio driver to **PipeWire** (Preferences > Audio & MIDI).
+  With the ALSA driver, MuseScore may keep running in the background after you
+  close it.  
 - Place it last in the effect chain to include the other effects.
 - There is a small delay, needed because MuseScore delivers
   audio in blocks. The window shows the current buffer. If
